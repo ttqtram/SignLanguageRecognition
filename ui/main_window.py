@@ -1,8 +1,10 @@
 from PIL import Image, ImageTk
 
 import cv2
+import time
 
 from utils.camera import Camera
+from utils.predictor import Predictor
 from ui.rounded_button import RoundedButton
 
 import tkinter as tk
@@ -25,6 +27,8 @@ class MainWindow:
         self.mode = tk.StringVar(value="ASL")
 
         self.camera = Camera()
+        self.predictor = Predictor()
+        self.last_predict_time = 0
 
         self.camera_running = False
 
@@ -32,6 +36,7 @@ class MainWindow:
 
         self.setup_styles()
         self.create_widgets()
+        self.check_model_loading()
 
     def setup_styles(self):
         """Cấu hình theme + màu nền cho các widget ttk.
@@ -311,21 +316,38 @@ class MainWindow:
 
             h, w, _ = frame.shape
 
-            box_width = 420
-            box_height = 420
+            # Kích thước khung ROI, tự động thu nhỏ nếu webcam có độ phân giải
+            # nhỏ hơn box_width/box_height mặc định (vd 640x480) để tránh toạ độ âm.
+            box_width = min(350, w - 20)
+            box_height = min(350, h - 20)
 
-            x1 = (w - box_width) // 2 - 200
+            x1 = (w - box_width) // 2
             y1 = (h - box_height) // 2
 
             x2 = x1 + box_width
             y2 = y1 + box_height
+
+            # Dự đoán nhãn từ ảnh vùng ROI
+            current_time = time.time()
+            if current_time - self.last_predict_time > 0.15:
+                self.last_predict_time = current_time
+                if x1 >= 0 and y1 >= 0 and x2 <= w and y2 <= h:
+                    roi = frame[y1:y2, x1:x2]
+                    label, confidence = self.predictor.predict(roi, mode=self.mode.get())
+                    self.result_label.config(text=label)
+                    self.confidence_label.config(text=f"{confidence * 100:.1f} %")
+                else:
+                    # ROI vượt khung hình (webcam quá nhỏ) -> báo rõ thay vì
+                    # âm thầm không predict, để dễ debug hơn.
+                    self.result_label.config(text="--")
+                    self.confidence_label.config(text="ROI ngoài khung hình")
 
             cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 3)
 
             cv2.putText(
                 frame,
                 "Dat tay vao khung",
-                (x1 + 20, y1 - 15),
+                (x1 + 20, max(y1 - 15, 15)),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.8,
                 (0, 255, 0),
@@ -369,3 +391,22 @@ class MainWindow:
     def clear_result(self):
         self.result_label.config(text="--")
         self.confidence_label.config(text="0 %")
+
+    def check_model_loading(self):
+        if self.predictor.loading:
+            self.status_label.config(
+                text="Đang tải mô hình...",
+                foreground="orange"
+            )
+            self.root.after(500, self.check_model_loading)
+        else:
+            if self.camera_running:
+                self.status_label.config(
+                    text="Camera đang bật",
+                    foreground="green"
+                )
+            else:
+                self.status_label.config(
+                    text="Camera đang tắt",
+                    foreground="red"
+                )
